@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.3.2
+// @version      0.3.3
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -43,27 +43,35 @@
     return map[mime] || 'bin';
   }
 
-  // 从页面 HTML 里抠出 ytInitialPlayerResponse 的 JSON（括号配平，处理字符串内括号）
+  // 从页面 HTML 里抠出 ytInitialPlayerResponse 的 JSON（括号配平，处理字符串内括号）。
+  // 页面里这个名字可能先出现在别处，逐个出现位置尝试，优先取带视频数据的那个。
   function parsePlayerResponseFromHtml(html) {
     const marker = 'ytInitialPlayerResponse';
-    const at = String(html || '').indexOf(marker);
-    if (at < 0) return null;
-    const start = html.indexOf('{', at);
-    if (start < 0) return null;
-    let depth = 0, inStr = false, esc = false;
-    for (let i = start; i < html.length; i++) {
-      const ch = html[i];
-      if (inStr) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === '"') inStr = false;
-      } else if (ch === '"') inStr = true;
-      else if (ch === '{') depth++;
-      else if (ch === '}' && --depth === 0) {
-        try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
+    const text = String(html || '');
+    let fallback = null;
+    for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + marker.length)) {
+      const start = text.indexOf('{', at);
+      if (start < 0) break;
+      let depth = 0, inStr = false, esc = false;
+      for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+        } else if (ch === '"') inStr = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) {
+          try {
+            const obj = JSON.parse(text.slice(start, i + 1));
+            if (obj && (obj.streamingData || obj.videoDetails)) return obj;
+            if (!fallback) fallback = obj;
+          } catch { /* 继续找下一个出现位置 */ }
+          break;
+        }
       }
     }
-    return null;
+    return fallback;
   }
 
   // 只收页面直接给出 url 的格式；signatureCipher 加密的跳过（不做解密/绕过）
@@ -146,11 +154,26 @@
 
   async function getPlayerResponse() {
     const vid = currentVideoId();
+    const match = (pr) => pr && pr.videoDetails && pr.videoDetails.videoId === vid && pr.streamingData;
+    // SPA 跳转后播放器数据可能稍晚才更新，先等一等
+    for (let i = 0; i < 15; i++) {
+      const fromWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow.ytInitialPlayerResponse) || null;
+      if (match(fromWindow)) return fromWindow;
+      if (i === 0 && fromWindow && !vid) return fromWindow;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    // 再拉页面 HTML 解析：当前地址和电脑版地址都试
+    const urls = [location.href];
+    if (vid) urls.push('https://www.youtube.com/watch?v=' + encodeURIComponent(vid));
+    for (const u of urls) {
+      try {
+        const html = await fetch(u, { credentials: 'include', cache: 'no-store' }).then((r) => r.text());
+        const pr = parsePlayerResponseFromHtml(html);
+        if (match(pr) || (pr && pr.streamingData)) return pr;
+      } catch { /* 试下一个地址 */ }
+    }
     const fromWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow.ytInitialPlayerResponse) || null;
-    if (fromWindow && fromWindow.videoDetails && fromWindow.videoDetails.videoId === vid) return fromWindow;
-    // SPA 跳转后旧数据可能过期，重新拉当前页 HTML 解析
-    const html = await fetch(location.href, { credentials: 'include' }).then((r) => r.text());
-    return parsePlayerResponseFromHtml(html);
+    return fromWindow && fromWindow.videoDetails && fromWindow.videoDetails.videoId === vid ? fromWindow : null;
   }
 
   const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
