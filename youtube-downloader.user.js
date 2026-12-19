@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.2.2
+// @version      0.2.3
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -9,6 +9,8 @@
 // @author       小艺
 // @match        https://www.youtube.com/watch*
 // @match        https://www.youtube.com/shorts/*
+// @match        https://m.youtube.com/watch*
+// @match        https://m.youtube.com/shorts/*
 // @grant        unsafeWindow
 // @grant        GM_download
 // @connect      *.googlevideo.com
@@ -239,11 +241,9 @@
       'background:#f00;color:#fff;cursor:pointer;font-size:14px;font-weight:600';
     btn.onclick = () => showPanel(btn);
     if (host) { host.appendChild(btn); return; }
-    // Shorts 等没有常规标题区时，用右下角悬浮按钮兜底
-    if (location.pathname.startsWith('/shorts/')) {
-      btn.style.cssText += ';position:fixed;right:16px;bottom:96px;z-index:99999;margin:0';
-      document.body.appendChild(btn);
-    }
+    // Shorts / 手机版 m.youtube.com 没有常规标题区时，用右下角悬浮按钮兜底
+    btn.style.cssText += ';position:fixed;right:16px;bottom:96px;z-index:99999;margin:0;box-shadow:0 4px 16px rgba(0,0,0,.3)';
+    document.body.appendChild(btn);
   }
 
   injectButton();
