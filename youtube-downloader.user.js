@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.3.3
+// @version      0.4.0
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -150,6 +150,47 @@
     const u = new URL(location.href);
     if (u.pathname.startsWith('/shorts/')) return u.pathname.split('/')[2] || '';
     return u.searchParams.get('v') || '';
+  }
+
+  // 网页版给出的直链现在会被 googlevideo 拒（403，PO token 校验）。
+  // 改向 YouTube 播放接口以 VR 客户端身份请求格式，该客户端的直链可直接拉取；
+  // 失败时回退到页面数据。
+  async function innertubePlayerResponse(vid) {
+    if (!vid) return null;
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-YouTube-Client-Name': '28',
+          'X-YouTube-Client-Version': '1.60.19',
+        },
+        body: JSON.stringify({
+          context: {
+            client: {
+              clientName: 'ANDROID_VR',
+              clientVersion: '1.60.19',
+              deviceMake: 'Oculus',
+              deviceModel: 'Quest 3',
+              androidSdkVersion: 32,
+              osName: 'Android',
+              osVersion: '12L',
+              hl: 'zh-CN',
+              gl: 'US',
+              utcOffsetMinutes: 480,
+            },
+          },
+          videoId: vid,
+          playbackContext: { contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' } },
+          racyCheckOk: true,
+          contentCheckOk: true,
+        }),
+      });
+      if (!res.ok) return null;
+      const pr = await res.json();
+      return pr && pr.streamingData ? pr : null;
+    } catch { return null; }
   }
 
   async function getPlayerResponse() {
@@ -319,7 +360,7 @@
     }), 0);
 
     try {
-      const pr = await getPlayerResponse();
+      const pr = (await innertubePlayerResponse(currentVideoId())) || (await getPlayerResponse());
       const title = pr?.videoDetails?.title || document.title.replace(/ - YouTube$/, '');
       const formats = collectFormats(pr);
       panel.replaceChildren();
