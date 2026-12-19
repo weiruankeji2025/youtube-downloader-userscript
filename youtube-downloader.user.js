@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.3.1
+// @version      0.3.2
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -173,11 +173,9 @@
     }
 
     // 手机端：Stay 没有可用的 GM_download，直链在 Safari 打开是白屏；
-    // 整文件一次拉取又会因消息体积过大丢数据。改为分片 Range 拉取后拼装，
-    // 再用系统分享面板保存到相册/文件。
-    const xhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
-    if (!xhr) { say('当前脚本管理器不支持下载，请换 Stay 或电脑端 Tampermonkey。'); return; }
-
+    // 整文件经扩展消息传递又会丢数据，Range 请求头会被 googlevideo 拒（403）。
+    // 策略：先用页面 fetch 流式拉取（分片读、拼装），失败再用扩展请求
+    // 带 range 查询参数分片拉取，最后用系统分享面板保存到相册/文件。
     const showSave = (blob) => {
       const file = new File([blob], name, { type: blob.type || format.mimeType || 'video/mp4' });
       const blobUrl = URL.createObjectURL(blob);
@@ -204,53 +202,78 @@
         'border:1px solid #ddd;border-radius:10px;color:#06c;text-decoration:none;font-size:15px';
       statusEl.appendChild(a);
     };
+    const progress = (received) => say('正在下载 ' + name + ' … ' +
+      (format.contentLength ? Math.min(100, Math.round(received / format.contentLength * 100)) + '%'
+                            : (received / 1048576).toFixed(1) + ' MB'));
 
-    const total = format.contentLength || 0;
-    const CHUNK = 4 * 1048576;
-    const parts = [];
-    let received = 0;
-    const fetchChunk = (start, attempt) => {
-      const end = total ? Math.min(start + CHUNK, total) - 1 : start + CHUNK - 1;
-      xhr({
-        method: 'GET', url: format.url, responseType: 'arraybuffer',
-        headers: { Range: 'bytes=' + start + '-' + end },
-        onload: (res) => {
-          const buf = res && res.response;
-          const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf)
-            : (ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : null);
-          const status = res && res.status;
-          if (!bytes || !bytes.length || (status && status >= 400)) {
-            if (attempt < 2) return fetchChunk(start, attempt + 1);
-            say('下载失败（状态 ' + (status || '未知') + '，已收到 ' +
-              (received / 1048576).toFixed(1) + ' MB），刷新页面再试。');
-            return;
-          }
-          // 服务器忽略 Range 直接给了整文件
-          if (status === 200 && start === 0 && total && bytes.length >= total) {
-            showSave(new Blob([bytes], { type: format.mimeType || 'video/mp4' }));
-            return;
-          }
-          parts.push(bytes);
-          received += bytes.length;
-          say('正在下载 ' + name + ' … ' +
-            (total ? Math.min(100, Math.round(received / total * 100)) + '%'
-                   : (received / 1048576).toFixed(1) + ' MB'));
-          if (total && received < total) return fetchChunk(received, 0);
-          if (!total && bytes.length === CHUNK) return fetchChunk(received, 0);
-          showSave(new Blob(parts, { type: format.mimeType || 'video/mp4' }));
-        },
-        onerror: () => {
-          if (attempt < 2) return fetchChunk(start, attempt + 1);
-          say('下载失败：网络错误，刷新页面再试。');
-        },
-        ontimeout: () => {
-          if (attempt < 2) return fetchChunk(start, attempt + 1);
-          say('下载超时，检查网络后刷新页面再试。');
-        },
-      });
+    const pageFetch = async () => {
+      const res = await fetch(format.url, { credentials: 'include' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.body || !res.body.getReader) {
+        const blob = await res.blob();
+        if (!blob.size) throw new Error('空文件');
+        return blob;
+      }
+      const reader = res.body.getReader();
+      const parts = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        received += value.length;
+        progress(received);
+      }
+      if (!received) throw new Error('空文件');
+      return new Blob(parts, { type: format.mimeType || 'video/mp4' });
     };
+
+    const gmChunked = () => new Promise((resolve, reject) => {
+      const xhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
+      if (!xhr) return reject(new Error('管理器不支持'));
+      const total = format.contentLength || 0;
+      const CHUNK = 4 * 1048576;
+      const parts = [];
+      let received = 0;
+      const fetchChunk = (start, attempt) => {
+        const end = total ? Math.min(start + CHUNK, total) - 1 : start + CHUNK - 1;
+        const url = format.url + (format.url.includes('?') ? '&' : '?') +
+          'range=' + start + '-' + end;
+        xhr({
+          method: 'GET', url, responseType: 'arraybuffer',
+          onload: (res) => {
+            const buf = res && res.response;
+            const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf)
+              : (ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : null);
+            const status = res && res.status;
+            if (!bytes || !bytes.length || (status && status >= 400)) {
+              if (attempt < 2) return fetchChunk(start, attempt + 1);
+              return reject(new Error('HTTP ' + (status || '未知')));
+            }
+            if (status === 200 && start === 0 && total && bytes.length >= total) {
+              return resolve(new Blob([bytes], { type: format.mimeType || 'video/mp4' }));
+            }
+            parts.push(bytes);
+            received += bytes.length;
+            progress(received);
+            if (total && received < total) return fetchChunk(received, 0);
+            if (!total && bytes.length === CHUNK) return fetchChunk(received, 0);
+            resolve(new Blob(parts, { type: format.mimeType || 'video/mp4' }));
+          },
+          onerror: () => (attempt < 2 ? fetchChunk(start, attempt + 1) : reject(new Error('网络错误'))),
+          ontimeout: () => (attempt < 2 ? fetchChunk(start, attempt + 1) : reject(new Error('超时'))),
+        });
+      };
+      fetchChunk(0, 0);
+    });
+
     say('正在下载 ' + name + ' … 0%');
-    fetchChunk(0, 0);
+    pageFetch()
+      .catch((e1) => gmChunked().catch((e2) => {
+        throw new Error('页面拉取 ' + e1.message + '；扩展拉取 ' + e2.message);
+      }))
+      .then(showSave)
+      .catch((e) => say('下载失败（' + e.message + '）。刷新页面重新点下载，或换个视频试试。'));
   }
   function closePanel() { document.getElementById(PANEL_ID)?.remove(); }
 
