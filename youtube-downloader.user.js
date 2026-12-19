@@ -1,7 +1,10 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.2.1
+// @version      0.2.2
+// @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
+// @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
+// @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @description  在 YouTube 播放页添加下载按钮，列出页面已提供的直链格式。仅用于你拥有或已获授权下载的内容。
 // @author       小艺
 // @match        https://www.youtube.com/watch*

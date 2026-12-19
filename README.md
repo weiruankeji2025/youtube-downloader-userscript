@@ -7,7 +7,7 @@
 ## 安装
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 浏览器扩展。
-2. 打开 `youtube-downloader.user.js`，或在 Tampermonkey 管理面板中新建脚本并粘贴其内容，保存。
+2. 点击 **[一键安装脚本](https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js)**，在 Tampermonkey 弹出的页面点「安装」。之后脚本有新版时，Tampermonkey 会自动检查更新。
 3. 打开任意 YouTube 视频页，点击标题附近的红色「⬇ 下载」按钮，选择格式。
 
 ## 说明
