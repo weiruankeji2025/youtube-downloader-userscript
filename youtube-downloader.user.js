@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.2.4
+// @version      0.2.5
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -152,20 +152,36 @@
     return parsePlayerResponseFromHtml(html);
   }
 
-  function download(format, title) {
+  function download(format, title, statusEl) {
     const name = sanitizeFilename(title) +
       (format.qualityLabel ? ' [' + format.qualityLabel + ']' : '') + '.' + format.ext;
-    if (typeof GM_download === 'function') {
-      GM_download({
-        url: format.url,
-        name,
-        saveAs: true,
-        onerror: () => window.open(format.url, '_blank'),
-      });
-    } else {
+    const say = (t) => { if (statusEl) statusEl.textContent = t; };
+    const fallback = () => {
+      if (!statusEl) { window.open(format.url, '_blank'); return; }
+      statusEl.replaceChildren();
       const a = document.createElement('a');
-      a.href = format.url; a.download = name; a.target = '_blank';
-      document.body.appendChild(a); a.click(); a.remove();
+      a.href = format.url; a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = '点这里打开直链，打开后长按视频保存';
+      a.style.cssText = 'color:#06c;text-decoration:underline';
+      statusEl.append('自动下载没成功，', a, '。');
+    };
+    if (typeof GM_download === 'function') {
+      say('正在下载 ' + name + ' …（手机上可能没进度提示，稍等后去「文件」App 里看）');
+      let settled = false;
+      const done = (fn) => () => { if (!settled) { settled = true; fn(); } };
+      try {
+        GM_download({
+          url: format.url,
+          name,
+          onload: done(() => say('下载完成：' + name)),
+          onerror: done(fallback),
+          ontimeout: done(fallback),
+        });
+      } catch (e) { fallback(); }
+      // Stay 等管理器可能静默失败、回调永远不来，8 秒后给出直链兜底
+      setTimeout(() => { if (!settled) fallback(); }, 8000);
+    } else {
+      fallback();
     }
   }
 
@@ -215,9 +231,12 @@
           'border:0;background:transparent;cursor:pointer;border-radius:8px';
         item.onmouseenter = () => (item.style.background = '#f0f0f0');
         item.onmouseleave = () => (item.style.background = 'transparent');
-        item.onclick = () => { download(f, title); closePanel(); };
+        item.onclick = () => download(f, title, status);
         panel.appendChild(item);
       });
+      const status = document.createElement('div');
+      status.style.cssText = 'color:#333;font-size:13px;margin-top:8px;max-width:320px';
+      panel.appendChild(status);
       const note = document.createElement('div');
       note.textContent = '提示：“仅视频/仅音频”为分离轨道，需要自行合并。';
       note.style.cssText = 'color:#666;font-size:12px;margin-top:8px';
