@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.2.3
+// @version      0.2.4
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -193,7 +193,7 @@
       const pr = await getPlayerResponse();
       const title = pr?.videoDetails?.title || document.title.replace(/ - YouTube$/, '');
       const formats = collectFormats(pr);
-      panel.innerHTML = '';
+      panel.replaceChildren();
       const head = document.createElement('div');
       head.textContent = title;
       head.style.cssText = 'font-weight:600;margin-bottom:8px;max-width:340px';
