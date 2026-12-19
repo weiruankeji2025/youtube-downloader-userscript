@@ -10,6 +10,12 @@
 2. 点击 **[一键安装脚本](https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js)**，在 Tampermonkey 弹出的页面点「安装」。之后脚本有新版时，Tampermonkey 会自动检查更新。
 3. 打开任意 YouTube 视频页，点击标题附近的红色「⬇ 下载」按钮，选择格式。
 
+### iPhone / iPad（Safari + Stay）
+
+1. App Store 安装 Stay for Safari，在「设置 → Safari → 扩展」里打开并允许所有网站。
+2. 在 Safari 打开上面的「一键安装脚本」链接，按 Stay 提示确认安装。
+3. 在 Safari 里打开 m.youtube.com 的视频页（不要跳进 YouTube App），点右下角红色「⬇ 下载」，选格式后等进度走完，再点「保存视频」，在分享面板里选「存储视频」存到相册，或下载到「文件」App。
+
 ## 说明
 
 - 「视频+音频」为完整文件，一般最高 720p。

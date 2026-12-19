@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube 视频下载（自有/授权内容）
 // @namespace    https://example.local/youtube-downloader
-// @version      0.2.5
+// @version      0.3.0
 // @homepageURL  https://github.com/weiruankeji2025/youtube-downloader-userscript
 // @updateURL    https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js
@@ -13,6 +13,7 @@
 // @match        https://m.youtube.com/shorts/*
 // @grant        unsafeWindow
 // @grant        GM_download
+// @grant        GM_xmlhttpRequest
 // @connect      *.googlevideo.com
 // @run-at       document-idle
 // ==/UserScript==
@@ -152,39 +153,72 @@
     return parsePlayerResponseFromHtml(html);
   }
 
+  const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
   function download(format, title, statusEl) {
     const name = sanitizeFilename(title) +
       (format.qualityLabel ? ' [' + format.qualityLabel + ']' : '') + '.' + format.ext;
     const say = (t) => { if (statusEl) statusEl.textContent = t; };
-    const fallback = () => {
-      if (!statusEl) { window.open(format.url, '_blank'); return; }
-      statusEl.replaceChildren();
-      const a = document.createElement('a');
-      a.href = format.url; a.target = '_blank'; a.rel = 'noopener';
-      a.textContent = '点这里打开直链，打开后长按视频保存';
-      a.style.cssText = 'color:#06c;text-decoration:underline';
-      statusEl.append('自动下载没成功，', a, '。');
-    };
-    if (typeof GM_download === 'function') {
-      say('正在下载 ' + name + ' …（手机上可能没进度提示，稍等后去「文件」App 里看）');
-      let settled = false;
-      const done = (fn) => () => { if (!settled) { settled = true; fn(); } };
-      try {
-        GM_download({
-          url: format.url,
-          name,
-          onload: done(() => say('下载完成：' + name)),
-          onerror: done(fallback),
-          ontimeout: done(fallback),
-        });
-      } catch (e) { fallback(); }
-      // Stay 等管理器可能静默失败、回调永远不来，8 秒后给出直链兜底
-      setTimeout(() => { if (!settled) fallback(); }, 8000);
-    } else {
-      fallback();
-    }
-  }
 
+    // 电脑端：GM_download 直接下载
+    if (!IS_IOS && typeof GM_download === 'function') {
+      say('正在下载 ' + name + ' …');
+      GM_download({
+        url: format.url, name, saveAs: true,
+        onload: () => say('下载完成：' + name),
+        onerror: () => say('下载失败，换个格式或刷新页面再试。'),
+      });
+      return;
+    }
+
+    // 手机端：Stay 等管理器没有可用的 GM_download，直链在 Safari 打开是白屏。
+    // 改为先把文件拉到本地（带进度），再用系统分享面板保存到相册/文件。
+    const xhr = typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null;
+    if (!xhr) { say('当前脚本管理器不支持下载，请换 Stay 或电脑端 Tampermonkey。'); return; }
+    say('正在下载 ' + name + ' … 0%');
+    xhr({
+      method: 'GET', url: format.url, responseType: 'blob',
+      onprogress: (e) => {
+        if (e && e.total) say('正在下载 ' + name + ' … ' + Math.round(e.loaded / e.total * 100) + '%');
+        else if (e && e.loaded) say('正在下载 ' + name + ' … ' + (e.loaded / 1048576).toFixed(1) + ' MB');
+      },
+      onload: (res) => {
+        const blob = res && res.response;
+        if (!blob || !blob.size) { say('下载失败：没拿到文件内容，刷新页面再试。'); return; }
+        const file = new File([blob], name, { type: blob.type || format.mimeType || 'video/mp4' });
+        const blobUrl = URL.createObjectURL(blob);
+        if (!statusEl) return;
+        statusEl.replaceChildren();
+        const done = document.createElement('div');
+        done.textContent = '下载完成（' + (blob.size / 1048576).toFixed(1) + ' MB），点下面保存：';
+        statusEl.appendChild(done);
+        const mkBtn = (label, fn) => {
+          const b = document.createElement('button');
+          b.textContent = label;
+          b.style.cssText = 'display:block;width:100%;padding:10px;margin-top:8px;border:0;' +
+            'border-radius:10px;background:#f00;color:#fff;font-size:15px;font-weight:600;cursor:pointer';
+          b.onclick = fn;
+          statusEl.appendChild(b);
+          return b;
+        };
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          mkBtn('保存视频（分享面板里选「存储视频」）', async () => {
+            try { await navigator.share({ files: [file], title: name }); }
+            catch (e) { if (!e || e.name !== 'AbortError') say('保存失败：' + (e && e.message ? e.message : e)); }
+          });
+        }
+        const a = document.createElement('a');
+        a.href = blobUrl; a.download = name;
+        a.textContent = '下载到「文件」App';
+        a.style.cssText = 'display:block;text-align:center;padding:10px;margin-top:8px;' +
+          'border:1px solid #ddd;border-radius:10px;color:#06c;text-decoration:none;font-size:15px';
+        statusEl.appendChild(a);
+      },
+      onerror: () => say('下载失败：网络或直链过期，刷新页面重新点下载。'),
+      ontimeout: () => say('下载超时，检查网络后刷新页面再试。'),
+    });
+  }
   function closePanel() { document.getElementById(PANEL_ID)?.remove(); }
 
   async function showPanel(btn) {
