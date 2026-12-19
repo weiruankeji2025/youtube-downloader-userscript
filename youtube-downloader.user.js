@@ -1,0 +1,249 @@
+// ==UserScript==
+// @name         YouTube 视频下载（自有/授权内容）
+// @namespace    https://example.local/youtube-downloader
+// @version      0.2.1
+// @description  在 YouTube 播放页添加下载按钮，列出页面已提供的直链格式。仅用于你拥有或已获授权下载的内容。
+// @author       小艺
+// @match        https://www.youtube.com/watch*
+// @match        https://www.youtube.com/shorts/*
+// @grant        unsafeWindow
+// @grant        GM_download
+// @connect      *.googlevideo.com
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ---------- 纯函数（可在 Node 里单测） ----------
+  function sanitizeFilename(name) {
+    return String(name || 'youtube-video')
+      .replace(/[\\/:*?\"<>|\u0000-\u001f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || 'youtube-video';
+  }
+
+  function extFromMime(mimeType) {
+    const mime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    const map = {
+      'video/mp4': 'mp4',
+      'video/webm': 'webm',
+      'video/3gpp': '3gp',
+      'audio/mp4': 'm4a',
+      'audio/webm': 'webm',
+      'audio/ogg': 'ogg',
+    };
+    return map[mime] || 'bin';
+  }
+
+  // 从页面 HTML 里抠出 ytInitialPlayerResponse 的 JSON（括号配平，处理字符串内括号）
+  function parsePlayerResponseFromHtml(html) {
+    const marker = 'ytInitialPlayerResponse';
+    const at = String(html || '').indexOf(marker);
+    if (at < 0) return null;
+    const start = html.indexOf('{', at);
+    if (start < 0) return null;
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < html.length; i++) {
+      const ch = html[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) {
+        try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
+      }
+    }
+    return null;
+  }
+
+  // 只收页面直接给出 url 的格式；signatureCipher 加密的跳过（不做解密/绕过）
+  function collectFormats(playerResponse) {
+    const sd = (playerResponse && playerResponse.streamingData) || {};
+    const out = [];
+    const push = (f, kind) => {
+      if (!f || !f.url) return;
+      out.push({
+        itag: f.itag,
+        kind, // progressive | video | audio
+        qualityLabel: f.qualityLabel || (f.height ? f.height + 'p' : ''),
+        height: f.height || 0,
+        bitrate: f.bitrate || f.averageBitrate || 0,
+        mimeType: f.mimeType || '',
+        ext: extFromMime(f.mimeType),
+        contentLength: Number(f.contentLength || 0),
+        url: f.url,
+      });
+    };
+    (sd.formats || []).forEach((f) => push(f, 'progressive'));
+    (sd.adaptiveFormats || []).forEach((f) => {
+      const mime = String(f.mimeType || '');
+      push(f, mime.startsWith('audio/') ? 'audio' : 'video');
+    });
+    const rank = { progressive: 0, video: 1, audio: 2 };
+    return out.sort((a, b) =>
+      rank[a.kind] - rank[b.kind] || b.height - a.height || b.bitrate - a.bitrate);
+  }
+
+  function formatLabel(f) {
+    const kindText = { progressive: '视频+音频', video: '仅视频', audio: '仅音频' }[f.kind];
+    const size = f.contentLength ? ' · ' + (f.contentLength / 1048576).toFixed(1) + ' MB' : '';
+    const q = f.qualityLabel || (f.bitrate ? Math.round(f.bitrate / 1000) + ' kbps' : '');
+    return [kindText, q, f.ext.toUpperCase()].filter(Boolean).join(' · ') + size;
+  }
+
+  // 诊断计数：让一次实测就能分清「没读到数据」还是「格式全被加密」
+  function summarizeFormats(playerResponse) {
+    const sd = (playerResponse && playerResponse.streamingData) || {};
+    const all = [...(sd.formats || []), ...(sd.adaptiveFormats || [])];
+    return {
+      total: all.length,
+      direct: all.filter((f) => f && f.url).length,
+      ciphered: all.filter((f) => f && !f.url && f.signatureCipher).length,
+      playability: (playerResponse && playerResponse.playabilityStatus &&
+        playerResponse.playabilityStatus.status) || '',
+    };
+  }
+
+  // 面板定位：按钮下方放不下时改到上方（Shorts 悬浮按钮在右下角，
+  // 若仍向下展开，格式列表会超出屏幕够不着）。maxHeight 保证面板不越界。
+  function computePanelPosition(rect, viewportWidth, viewportHeight) {
+    const panelWidth = Math.min(360, Math.max(240, viewportWidth - 16));
+    const left = Math.max(8, Math.min(rect.left, viewportWidth - panelWidth - 8));
+    const spaceBelow = viewportHeight - rect.bottom - 16;
+    const spaceAbove = rect.top - 16;
+    const cap = Math.floor(viewportHeight * 0.6);
+    if (spaceBelow >= 240 || spaceBelow >= spaceAbove) {
+      return { left, top: rect.bottom + 8, maxHeight: Math.max(120, Math.min(cap, spaceBelow)), placement: 'below' };
+    }
+    const maxHeight = Math.max(120, Math.min(cap, spaceAbove));
+    // 用 bottom 定位，面板内容少时也贴着按钮上方，不会悬空一大截
+    return { left, bottom: viewportHeight - rect.top + 8, maxHeight, placement: 'above' };
+  }
+
+  const api = { sanitizeFilename, extFromMime, parsePlayerResponseFromHtml, collectFormats, formatLabel, summarizeFormats, computePanelPosition };
+  if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
+  if (typeof document === 'undefined') return;
+
+  // ---------- 浏览器部分 ----------
+  const BTN_ID = 'yt-dl-btn';
+  const PANEL_ID = 'yt-dl-panel';
+
+  function currentVideoId() {
+    const u = new URL(location.href);
+    if (u.pathname.startsWith('/shorts/')) return u.pathname.split('/')[2] || '';
+    return u.searchParams.get('v') || '';
+  }
+
+  async function getPlayerResponse() {
+    const vid = currentVideoId();
+    const fromWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow.ytInitialPlayerResponse) || null;
+    if (fromWindow && fromWindow.videoDetails && fromWindow.videoDetails.videoId === vid) return fromWindow;
+    // SPA 跳转后旧数据可能过期，重新拉当前页 HTML 解析
+    const html = await fetch(location.href, { credentials: 'include' }).then((r) => r.text());
+    return parsePlayerResponseFromHtml(html);
+  }
+
+  function download(format, title) {
+    const name = sanitizeFilename(title) +
+      (format.qualityLabel ? ' [' + format.qualityLabel + ']' : '') + '.' + format.ext;
+    if (typeof GM_download === 'function') {
+      GM_download({
+        url: format.url,
+        name,
+        saveAs: true,
+        onerror: () => window.open(format.url, '_blank'),
+      });
+    } else {
+      const a = document.createElement('a');
+      a.href = format.url; a.download = name; a.target = '_blank';
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+  }
+
+  function closePanel() { document.getElementById(PANEL_ID)?.remove(); }
+
+  async function showPanel(btn) {
+    closePanel();
+    const panel = document.createElement('div');
+    panel.id = PANEL_ID;
+    panel.style.cssText = 'position:fixed;z-index:99999;background:#fff;color:#111;' +
+      'border:1px solid #ddd;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.25);' +
+      'padding:10px;min-width:260px;max-height:60vh;overflow:auto;font-size:14px';
+    const pos = computePanelPosition(btn.getBoundingClientRect(), window.innerWidth, window.innerHeight);
+    panel.style.left = pos.left + 'px';
+    if (pos.placement === 'above') panel.style.bottom = pos.bottom + 'px';
+    else panel.style.top = pos.top + 'px';
+    panel.style.maxHeight = pos.maxHeight + 'px';
+    panel.textContent = '正在读取格式…';
+    document.body.appendChild(panel);
+    setTimeout(() => document.addEventListener('click', function h(e) {
+      if (!panel.contains(e.target) && e.target !== btn) { closePanel(); document.removeEventListener('click', h); }
+    }), 0);
+
+    try {
+      const pr = await getPlayerResponse();
+      const title = pr?.videoDetails?.title || document.title.replace(/ - YouTube$/, '');
+      const formats = collectFormats(pr);
+      panel.innerHTML = '';
+      const head = document.createElement('div');
+      head.textContent = title;
+      head.style.cssText = 'font-weight:600;margin-bottom:8px;max-width:340px';
+      panel.appendChild(head);
+      if (!formats.length) {
+        const s = summarizeFormats(pr);
+        const tip = document.createElement('div');
+        tip.textContent = s.total
+          ? `这个视频没有可直接下载的直链：页面共给出 ${s.total} 个格式，其中 ${s.ciphered} 个被加密、0 个直链。换个视频再试，或把这行字截图发我。`
+          : `没读到这个视频的格式数据${s.playability ? '（播放状态：' + s.playability + '）' : ''}，可能是直播、需要登录/年龄验证，或页面还没加载完。刷新后再试，仍不行把这行字截图发我。`;
+        tip.style.maxWidth = '320px';
+        panel.appendChild(tip);
+        return;
+      }
+      formats.forEach((f) => {
+        const item = document.createElement('button');
+        item.textContent = '⬇ ' + formatLabel(f);
+        item.style.cssText = 'display:block;width:100%;text-align:left;padding:8px;' +
+          'border:0;background:transparent;cursor:pointer;border-radius:8px';
+        item.onmouseenter = () => (item.style.background = '#f0f0f0');
+        item.onmouseleave = () => (item.style.background = 'transparent');
+        item.onclick = () => { download(f, title); closePanel(); };
+        panel.appendChild(item);
+      });
+      const note = document.createElement('div');
+      note.textContent = '提示：“仅视频/仅音频”为分离轨道，需要自行合并。';
+      note.style.cssText = 'color:#666;font-size:12px;margin-top:8px';
+      panel.appendChild(note);
+    } catch (e) {
+      panel.textContent = '读取失败：' + (e && e.message ? e.message : e);
+    }
+  }
+
+  function injectButton() {
+    if (!currentVideoId() || document.getElementById(BTN_ID)) return;
+    const host =
+      document.querySelector('#actions #menu') ||
+      document.querySelector('ytd-watch-metadata #actions') ||
+      document.querySelector('#top-level-buttons-computed') ||
+      document.querySelector('h1.ytd-watch-metadata')?.parentElement;
+    const btn = document.createElement('button');
+    btn.id = BTN_ID;
+    btn.textContent = '⬇ 下载';
+    btn.style.cssText = 'margin-left:8px;padding:8px 14px;border:0;border-radius:18px;' +
+      'background:#f00;color:#fff;cursor:pointer;font-size:14px;font-weight:600';
+    btn.onclick = () => showPanel(btn);
+    if (host) { host.appendChild(btn); return; }
+    // Shorts 等没有常规标题区时，用右下角悬浮按钮兜底
+    if (location.pathname.startsWith('/shorts/')) {
+      btn.style.cssText += ';position:fixed;right:16px;bottom:96px;z-index:99999;margin:0';
+      document.body.appendChild(btn);
+    }
+  }
+
+  injectButton();
+  new MutationObserver(() => injectButton()).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener('yt-navigate-finish', () => { closePanel(); injectButton(); });
+})();
