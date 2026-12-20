@@ -1,4 +1,14 @@
-# YouTube 视频下载油猴脚本
+<div align="center">
+
+![YouTube 下载脚本](assets/banner.webp)
+
+# ⬇️ YouTube 视频下载油猴脚本
+
+[![一键安装](https://img.shields.io/badge/⬇_一键安装-Tampermonkey-red?style=for-the-badge)](https://raw.githubusercontent.com/weiruankeji2025/youtube-downloader-userscript/main/youtube-downloader.user.js)
+[![stars](https://img.shields.io/github/stars/weiruankeji2025/youtube-downloader-userscript?style=for-the-badge&color=ff5252)](https://github.com/weiruankeji2025/youtube-downloader-userscript/stargazers)
+[![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
+
+</div>
 
 在 YouTube 播放页添加「⬇ 下载」按钮，列出页面已提供的直链格式（清晰度、文件大小），点击即可下载。支持普通视频页和 Shorts（右下角悬浮按钮）。
 
@@ -31,3 +41,11 @@
 node --check youtube-downloader.user.js
 node test.js
 ```
+
+---
+
+<div align="center">
+
+**[威软科技 weiruan.org](https://weiruan.org)** · 开源项目同步更新中
+
+</div>
